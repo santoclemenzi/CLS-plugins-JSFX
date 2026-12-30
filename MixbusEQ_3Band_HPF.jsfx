@@ -1,0 +1,236 @@
+desc:Mixbus-style Bus EQ (3-band Tone + HPF) - CLS plugins
+// HI 2 kHz shelf Q1.0, MID 800 Hz bell Q0.7, LO 300 Hz shelf Q1.0, +/-9 dB
+// HPF 12 dB/oct, 20 Hz - 3 kHz. Slider order is fixed: keep it for controller maps.
+// Knobs: drag (Shift = fine), mouse wheel, Ctrl/Cmd-click = reset.
+
+options:no_meter
+options:gfx_hz=30
+
+slider1:0<-9,9,0.1>HI Gain (dB)
+slider2:0<-9,9,0.1>MID Gain (dB)
+slider3:0<-9,9,0.1>LO Gain (dB)
+slider4:20<20,3000,1:log=245>HPF Freq (Hz)
+slider5:0<0,1,1{Off,On}>HPF In
+slider6:1<0,1,1{Off,On}>EQ In
+
+in_pin:Left
+in_pin:Right
+out_pin:Left
+out_pin:Right
+
+@init
+gfx_ext_retina = 1;
+snap = 1;
+cnt = 0;
+smooth = 1 - exp(-32 / (srate * 0.02));
+fade = 1 - exp(-1 / (srate * 0.005));
+
+// state-variable filter (zero-delay feedback), stable while knobs move
+function setf(g, k, n0, n1, n2)
+  instance(a1, a2, a3, m0, m1, m2)
+(
+  a1 = 1 / (1 + g * (g + k));
+  a2 = g * a1;
+  a3 = g * a2;
+  m0 = n0; m1 = n1; m2 = n2;
+);
+
+function tick(v0)
+  instance(a1, a2, a3, m0, m1, m2, z1, z2)
+  local(v1, v2, v3)
+(
+  v3 = v0 - z2;
+  v1 = a1 * z1 + a2 * v3;
+  v2 = z2 + a2 * z1 + a3 * v3;
+  z1 = 2 * v1 - z1;
+  z2 = 2 * v2 - z2;
+  m0 * v0 + m1 * v1 + m2 * v2;
+);
+
+function warp(f)
+(
+  tan($pi * min(f, srate * 0.45) / srate);
+);
+
+function update()
+  local(a, g, k)
+(
+  // HI: high shelf
+  a = 10 ^ (c_hi / 40);
+  g = warp(2000) * sqrt(a);
+  k = 1 / 1.0;
+  hl.setf(g, k, a * a, k * (1 - a) * a, 1 - a * a);
+  hr.setf(g, k, a * a, k * (1 - a) * a, 1 - a * a);
+  // MID: bell
+  a = 10 ^ (c_mid / 40);
+  g = warp(800);
+  k = 1 / (0.7 * a);
+  ml.setf(g, k, 1, k * (a * a - 1), 0);
+  mr.setf(g, k, 1, k * (a * a - 1), 0);
+  // LO: low shelf
+  a = 10 ^ (c_lo / 40);
+  g = warp(300) / sqrt(a);
+  k = 1 / 1.0;
+  ll.setf(g, k, 1, k * (a - 1), a * a - 1);
+  lr.setf(g, k, 1, k * (a - 1), a * a - 1);
+  // HPF: 2nd order Butterworth
+  g = warp(exp(c_f));
+  k = sqrt(2);
+  pl.setf(g, k, 1, -k, -1);
+  pr.setf(g, k, 1, -k, -1);
+);
+
+@sample
+snap ? (
+  c_hi = slider1; c_mid = slider2; c_lo = slider3; c_f = log(slider4);
+  hpmix = slider5; eqmix = slider6;
+  update();
+  snap = 0;
+);
+
+(cnt += 1) >= 32 ? (
+  cnt = 0;
+  c_hi += smooth * (slider1 - c_hi);
+  c_mid += smooth * (slider2 - c_mid);
+  c_lo += smooth * (slider3 - c_lo);
+  c_f += smooth * (log(slider4) - c_f);
+  update();
+);
+
+hpmix += fade * (slider5 - hpmix);
+eqmix += fade * (slider6 - eqmix);
+
+l = spl0;
+r = spl1;
+l += hpmix * (pl.tick(l) - l);
+r += hpmix * (pr.tick(r) - r);
+
+yl = ll.tick(ml.tick(hl.tick(l)));
+yr = lr.tick(mr.tick(hr.tick(r)));
+spl0 = l + eqmix * (yl - l);
+spl1 = r + eqmix * (yr - r);
+
+@gfx 110 380
+
+function ctext(str, px, py)
+  local(tw, th)
+(
+  gfx_measurestr(str, tw, th);
+  gfx_x = px - tw * 0.5;
+  gfx_y = py - th * 0.5;
+  gfx_drawstr(str);
+);
+
+function setv(n, v)
+(
+  slider(n) != v ? (
+    slider(n) = v;
+    slider_automate(2 ^ (n - 1));
+  );
+);
+
+// knob position 0..1 <-> value
+function to_pos(n, v)
+(
+  n == 4 ? log(v / 20) / log(150) : (v + 9) / 18;
+);
+
+function from_pos(n, p)
+(
+  p = max(0, min(1, p));
+  n == 4 ? floor(20 * 150 ^ p + 0.5) : floor((p * 18 - 9) * 10 + 0.5) / 10;
+);
+
+function button(label, n, x, y, w, h)
+(
+  slider(n) ? gfx_set(0.95, 0.65, 0.15, 1) : gfx_set(0.25, 0.26, 0.28, 1);
+  gfx_rect(x + sc, y + sc, w - 2 * sc, h - 2 * sc);
+  slider(n) ? gfx_set(0, 0, 0, 1) : gfx_set(0.8, 0.8, 0.8, 1);
+  ctext(label, x + w * 0.5, y + h * 0.5);
+  click && mouse_x >= x && mouse_x < x + w && mouse_y >= y && mouse_y < y + h ?
+    setv(n, slider(n) ? 0 : 1);
+);
+
+function knob(n, name, red, grn, blu, x, y, w, h)
+  local(cx, cy, r, p, a, a0, rr, fs, v, over)
+(
+  cx = x + w * 0.5;
+  cy = y + h * 0.5;
+  r = max(6 * sc, min(w * 0.30, h * 0.27));
+  fs = max(8 * sc, min(13 * sc, min(h * 0.16, w * 0.15)));
+  over = mouse_x >= x && mouse_x < x + w && mouse_y >= y && mouse_y < y + h;
+
+  click && over ? (
+    mouse_cap & 4 ? setv(n, n == 4 ? 20 : 0) : (
+      drag = n;
+      drag_pos = to_pos(n, slider(n));
+      last_y = mouse_y;
+    );
+  );
+  drag == n && (mouse_cap & 1) && mouse_y != last_y ? (
+    drag_pos += (last_y - mouse_y) / (sc * (mouse_cap & 8 ? 900 : 150));
+    drag_pos = max(0, min(1, drag_pos));
+    last_y = mouse_y;
+    setv(n, from_pos(n, drag_pos));
+  );
+  over && mouse_wheel != 0 ? (
+    setv(n, from_pos(n, to_pos(n, slider(n)) + (mouse_wheel > 0 ? 0.02 : -0.02)));
+    mouse_wheel = 0;
+  );
+
+  v = slider(n);
+  p = to_pos(n, v);
+  a = (p * 270 - 135) * $pi / 180;
+  a0 = n == 4 ? -135 * $pi / 180 : 0;
+
+  // value arc (gains grow from 12 o'clock)
+  gfx_set(red, grn, blu, 1);
+  rr = r + 2 * sc;
+  loop(3,
+    gfx_arc(cx, cy, rr, min(a0, a), max(a0, a), 1);
+    rr += sc;
+  );
+  gfx_set(0.3, 0.31, 0.33, 1);
+  gfx_circle(cx, cy, r, 1, 1);
+  gfx_set(red, grn, blu, 1);
+  gfx_circle(cx, cy, r * 0.55, 1, 1);
+  gfx_set(1, 1, 1, 1);
+  gfx_line(cx + sin(a) * r * 0.25, cy - cos(a) * r * 0.25,
+           cx + sin(a) * r * 0.95, cy - cos(a) * r * 0.95);
+
+  gfx_setfont(1, "Arial", fs);
+  gfx_set(0.92, 0.92, 0.92, 1);
+  ctext(name, cx, cy - r - fs * 0.8);
+  n == 4 ? (
+    v >= 1000 ? sprintf(#val, "%.2f kHz", v / 1000) : sprintf(#val, "%d Hz", v);
+  ) : sprintf(#val, "%+.1f dB", v);
+  ctext(#val, cx, cy + r + fs * 0.8);
+);
+
+sc = max(1, gfx_ext_retina);
+down = mouse_cap & 1;
+click = down && !was_down;
+was_down = down;
+!down ? drag = 0;
+
+gfx_set(0.13, 0.14, 0.15, 1);
+gfx_rect(0, 0, gfx_w, gfx_h);
+
+head = max(14 * sc, min(24 * sc, gfx_h * 0.12));
+gfx_setfont(1, "Arial", max(8 * sc, min(head * 0.65, gfx_w * 0.11)));
+button("EQ IN", 6, 0, 0, gfx_w * 0.5, head);
+button("HPF IN", 5, gfx_w * 0.5, 0, gfx_w * 0.5, head);
+
+gfx_h >= gfx_w ? (
+  ch = (gfx_h - head) / 4;
+  knob(1, "HI 2k", 0.85, 0.25, 0.2, 0, head, gfx_w, ch);
+  knob(2, "MID 800", 0.2, 0.65, 0.35, 0, head + ch, gfx_w, ch);
+  knob(3, "LO 300", 0.2, 0.45, 0.85, 0, head + 2 * ch, gfx_w, ch);
+  knob(4, "HIGHPASS", 0.6, 0.6, 0.62, 0, head + 3 * ch, gfx_w, ch);
+) : (
+  cw = gfx_w / 4;
+  knob(1, "HI", 0.85, 0.25, 0.2, 0, head, cw, gfx_h - head);
+  knob(2, "MID", 0.2, 0.65, 0.35, cw, head, cw, gfx_h - head);
+  knob(3, "LO", 0.2, 0.45, 0.85, 2 * cw, head, cw, gfx_h - head);
+  knob(4, "HPF", 0.6, 0.6, 0.62, 3 * cw, head, cw, gfx_h - head);
+);

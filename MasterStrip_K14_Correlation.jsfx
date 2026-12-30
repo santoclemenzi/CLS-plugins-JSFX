@@ -1,0 +1,291 @@
+desc:Master Strip Meter (K-14 + Phase Correlation) - CLS plugins
+// Mixbus-style master bus metering. Audio passes through untouched.
+// Click the meter to reset the max reading and the peak lamp.
+
+options:no_meter
+
+slider1:layout=0<0,1,1{K-14 on top,Correlation on top}>Layout
+slider2:needle_mode=0<0,2,1{Max of L/R,L+R power average,Two needles L/R}>K-14 needle
+slider3:aes17=1<0,1,1{Off,On}>AES-17 +3 dB (full-scale sine = 0 dBFS RMS)
+slider4:int_ms=600<100,1500,10>K-14 integration time (ms)
+slider5:corr_ms=100<20,600,10>Correlation response (ms)
+slider6:hold_s=1<0.1,5,0.1>Correlation range hold (s)
+
+in_pin:Left
+in_pin:Right
+out_pin:Left
+out_pin:Right
+
+@init
+gfx_ext_retina = 1;
+msl1 = msl2 = msr1 = msr2 = 0;
+sll = srr = slr = 0;
+corr = lo = hi = 0;
+live = 0;
+cnt = 0;
+over_t = 0;
+maxk = -150;
+over_lvl = 10^(-1/20); // lamp threshold: -1 dBFS sample peak
+
+@slider
+// two cascaded poles: amplitude reaches 99% after int_ms
+ka = 1 - exp(-5.83 / (srate * int_ms * 0.001));
+kc = 1 - exp(-1 / (srate * corr_ms * 0.001));
+kd = 1 - exp(-32 / (srate * hold_s));
+
+@sample
+pl = spl0 * spl0;
+pr = spl1 * spl1;
+
+msl1 += ka * (pl - msl1);
+msl2 += ka * (msl1 - msl2);
+msr1 += ka * (pr - msr1);
+msr2 += ka * (msr1 - msr2);
+
+sll += kc * (pl - sll);
+srr += kc * (pr - srr);
+slr += kc * (spl0 * spl1 - slr);
+
+max(abs(spl0), abs(spl1)) >= over_lvl ? over_t = 2 * srate;
+over_t > 0 ? over_t -= 1;
+
+(cnt += 1) >= 32 ? (
+  cnt = 0;
+  sll + srr > 0.00000001 ? (
+    e = sll * srr;
+    corr = e > 10^-24 ? max(-1, min(1, slr / sqrt(e))) : 0;
+    !live ? ( lo = hi = corr; );
+    hi = corr > hi ? corr : hi + (corr - hi) * kd;
+    lo = corr < lo ? corr : lo + (corr - lo) * kd;
+    live = 1;
+  ) : (
+    live = 0;
+  );
+);
+
+@gfx 200 230
+
+function kval(ms)
+(
+  4.342944819 * log(max(ms, 10^-20)) + (aes17 ? 3.0103 : 0) + 14;
+);
+
+// K-14 value -> needle angle in degrees (0 = straight up)
+function kang(v)
+(
+  v <= -30 ? -50 :
+  v <= -20 ? -50 + (v + 30) * 1.2 :
+  v <= -10 ? -38 + (v + 20) * 1.6 :
+  v <= -6  ? -22 + (v + 10) * 2 :
+  v <= 0   ? -14 + (v + 6) * (14 / 6) :
+  v <= 4   ? v * 4 :
+  v <= 8   ? 16 + (v - 4) * 3.75 :
+  v <= 14  ? 31 + (v - 8) * (19 / 6) : 50;
+);
+
+function zone_col(v)
+(
+  v < 0 ? gfx_set(0.13, 0.55, 0.22, 1) :
+  v < 4 ? gfx_set(0.93, 0.66, 0.05, 1) :
+          gfx_set(0.82, 0.12, 0.08, 1);
+);
+
+function ctext(str, px, py)
+  local(tw, th)
+(
+  gfx_measurestr(str, tw, th);
+  gfx_x = px - tw * 0.5;
+  gfx_y = py - th * 0.5;
+  gfx_drawstr(str);
+);
+
+function arc_band(v0, v1, r0, r1)
+  local(a0, a1, a, n, i)
+(
+  a0 = kang(v0) * $pi / 180;
+  a1 = kang(v1) * $pi / 180;
+  n = ceil((a1 - a0) * r1 * 1.5) + 1;
+  i = 0;
+  loop(n + 1,
+    a = a0 + (a1 - a0) * i / n;
+    gfx_line(cx + sin(a) * r0, cy - cos(a) * r0,
+             cx + sin(a) * r1, cy - cos(a) * r1);
+    i += 1;
+  );
+);
+
+function tick(v, label)
+  local(a)
+(
+  a = kang(v) * $pi / 180;
+  zone_col(v);
+  gfx_line(cx + sin(a) * rad * 0.90, cy - cos(a) * rad * 0.90,
+           cx + sin(a) * rad * 1.02, cy - cos(a) * rad * 1.02);
+  label ? (
+    gfx_set(0.1, 0.09, 0.07, 1);
+    sprintf(#lb, v > 0 ? "+%d" : "%d", v);
+    ctext(#lb, cx + sin(a) * rad * 1.12, cy - cos(a) * rad * 1.12);
+  );
+);
+
+function needle(v, red, grn, blu)
+  local(a, sa, ca, bw, bx, by)
+(
+  a = kang(v) * $pi / 180;
+  sa = sin(a);
+  ca = cos(a);
+  bw = max(1.2 * sc, rad * 0.018);
+  bx = cx + sa * rad * 0.08;
+  by = cy - ca * rad * 0.08;
+  gfx_set(red, grn, blu, 1);
+  gfx_triangle(bx - ca * bw, by - sa * bw,
+               bx + ca * bw, by + sa * bw,
+               cx + sa * rad * 1.02, cy - ca * rad * 1.02);
+  gfx_line(bx, by, cx + sa * rad * 1.02, cy - ca * rad * 1.02);
+);
+
+function draw_k(x, y, w, h)
+  local(full, kl, kr, k, led)
+(
+  gfx_set(0.93, 0.89, 0.76, 1);
+  gfx_rect(x, y, w, h);
+
+  rad = max(8, min(w * 0.52, h * 0.74));
+  cx = x + w * 0.5;
+  cy = y + h * 0.5 + rad * 0.57;
+  gfx_setfont(1, "Arial", max(8 * sc, rad * 0.11));
+  full = rad >= 80 * sc; // show more numbers when there is room
+
+  zone_col(-1); arc_band(-30, 0, rad * 0.94, rad);
+  zone_col(1);  arc_band(0, 4, rad * 0.90, rad);
+  zone_col(5);  arc_band(4, 14, rad * 0.90, rad);
+
+  tick(-20, 1);
+  tick(-10, 1);
+  tick(-6, full);
+  tick(-3, 0);
+  tick(0, 1);
+  tick(4, 1);
+  tick(8, full);
+  tick(14, 1);
+
+  kl = kval(msl2);
+  kr = kval(msr2);
+  k = needle_mode == 1 ? kval((msl2 + msr2) * 0.5) : max(kl, kr);
+  maxk = max(maxk, k);
+
+  gfx_set(0.1, 0.09, 0.07, 1);
+  ctext(needle_mode == 2 ? "K-14  L/R" : "K-14", cx, cy - rad * 0.55);
+  k > -60 ? sprintf(#val, "%+.1f", k) : strcpy(#val, "--");
+  ctext(#val, cx, cy - rad * 0.33);
+
+  // max reading (top left)
+  maxk > -60 ? sprintf(#val, "%+.1f", maxk) : strcpy(#val, "--");
+  zone_col(maxk);
+  gfx_x = x + 3 * sc;
+  gfx_y = y + 2 * sc;
+  gfx_drawstr(#val);
+
+  // peak lamp (top right)
+  led = max(3 * sc, rad * 0.05);
+  over_t > 0 ? gfx_set(1, 0.1, 0.05, 1) : gfx_set(0.42, 0.3, 0.26, 1);
+  gfx_circle(x + w - led - 3 * sc, y + led + 3 * sc, led, 1, 1);
+
+  needle_mode == 2 ? (
+    needle(kl, 0.08, 0.08, 0.08);
+    needle(kr, 0.75, 0.1, 0.1);
+  ) : needle(k, 0.08, 0.08, 0.08);
+
+  gfx_set(0.15, 0.13, 0.11, 1);
+  gfx_circle(cx, cy, max(3 * sc, rad * 0.07), 1, 1);
+);
+
+function corr_col(c, a)
+  local(t)
+(
+  c < 0 ? gfx_set(0.95, 0.16, 0.1, a) : (
+    t = max(0, min(1, (c - 0.8) / 0.18)); // green fades into yellow
+    gfx_set(0.15 + t * 0.85, 0.85, 0.25 - t * 0.2, a);
+  );
+);
+
+function draw_corr(x, y, w, h)
+  local(pad, bx, bw, by, bh, i, c, x0, x1, mw, ty)
+(
+  gfx_set(0.09, 0.09, 0.1, 1);
+  gfx_rect(x, y, w, h);
+
+  pad = 4 * sc;
+  bx = floor(x + pad);
+  bw = max(2, floor(w - 2 * pad));
+  by = floor(y + h * 0.12);
+  bh = max(4, floor(h * 0.48));
+
+  // dim scale
+  i = 0;
+  loop(bw,
+    corr_col(i / (bw - 1) * 2 - 1, 0.18);
+    gfx_rect(bx + i, by, 1, bh);
+    i += 1;
+  );
+
+  // bright bar: range of correlation over the hold time
+  live ? (
+    x0 = (lo + 1) * 0.5 * bw;
+    x1 = (hi + 1) * 0.5 * bw;
+    mw = max(5 * sc, bw * 0.04);
+    x1 - x0 < mw ? (
+      x0 = max(0, min(bw - mw, (x0 + x1 - mw) * 0.5));
+      x1 = x0 + mw;
+    );
+    i = floor(x0);
+    loop(ceil(x1) - floor(x0),
+      i < bw ? (
+        corr_col(i / (bw - 1) * 2 - 1, 1);
+        gfx_rect(bx + i, by, 1, bh);
+      );
+      i += 1;
+    );
+    // current value
+    c = (corr + 1) * 0.5 * (bw - 2);
+    gfx_set(1, 1, 1, 0.9);
+    gfx_rect(bx + c, by, max(1, 2 * sc), bh);
+  );
+
+  gfx_set(0.8, 0.8, 0.8, 0.8);
+  gfx_rect(bx + bw * 0.5, by - 2 * sc, max(1, sc), bh + 4 * sc);
+
+  gfx_setfont(2, "Arial", max(8 * sc, min(h * 0.24, w * 0.09)));
+  ty = y + h * 0.80;
+  gfx_set(0.95, 0.3, 0.25, 1);
+  ctext("-1", bx + 7 * sc, ty);
+  gfx_set(0.95, 0.85, 0.2, 1);
+  ctext("+1", bx + bw - 7 * sc, ty);
+  gfx_set(0.85, 0.85, 0.85, 1);
+  live ? sprintf(#val, "%+.2f", corr) : strcpy(#val, "PHASE");
+  ctext(#val, bx + bw * 0.5, ty);
+);
+
+sc = max(1, gfx_ext_retina);
+gap = 2 * sc;
+ch = floor(max(min(30 * sc, gfx_h * 0.4), gfx_h * 0.26));
+kh = gfx_h - ch - gap;
+
+gfx_set(0, 0, 0, 1);
+gfx_rect(0, 0, gfx_w, gfx_h);
+
+layout == 0 ? (
+  draw_k(0, 0, gfx_w, kh);
+  draw_corr(0, kh + gap, gfx_w, ch);
+) : (
+  draw_corr(0, 0, gfx_w, ch);
+  draw_k(0, ch + gap, gfx_w, kh);
+);
+
+// click anywhere on the meter to reset
+down = mouse_cap & 1;
+down && !was_down && mouse_x >= 0 && mouse_x < gfx_w && mouse_y >= 0 && mouse_y < gfx_h ? (
+  maxk = -150;
+  over_t = 0;
+);
+was_down = down;

@@ -1,0 +1,120 @@
+desc:Input Peak & RMS Meter (TCP) - CLS plugins
+// Put FIRST in a bus FX chain to read the bus input. Audio is untouched.
+// Click the meter to reset MAX.
+
+options:no_meter
+
+slider1:win_ms=300<50,1000,10>RMS window (ms)
+slider2:fall_db=12<3,60,1>Peak fall (dB per second)
+slider3:aes=0<0,1,1{Off,On}>RMS +3 dB (AES-17)
+
+in_pin:Left
+in_pin:Right
+out_pin:Left
+out_pin:Right
+
+@init
+gfx_ext_retina = 1;
+gfx_ext_flags |= 0x100; // no frame around embedded UI (REAPER 7.45+)
+rms_sq = 0;
+peak_val = 0;
+max_val = 0;
+
+@slider
+alpha = 1 - exp(-1 / (srate * win_ms * 0.001));
+decay = 10 ^ (-fall_db / (20 * srate));
+
+@sample
+inst = max(abs(spl0), abs(spl1));
+peak_val = max(peak_val * decay, inst);
+max_val = max(max_val, inst);
+rms_sq += alpha * (0.5 * (spl0 * spl0 + spl1 * spl1) - rms_sq);
+
+@gfx 185 22
+
+function todb(x)
+(
+  x > 0.000001 ? 20 * log10(x) : -120;
+);
+
+function pos(db, w)
+(
+  max(0, min(1, (db + 60) / 60)) * w; // bar range: -60 to 0 dBFS
+);
+
+function level_col(db, a)
+(
+  db >= -1 ? gfx_set(0.9, 0.15, 0.1, a) :
+  db >= -9 ? gfx_set(0.95, 0.7, 0.1, a) :
+             gfx_set(0.2, 0.75, 0.3, a);
+);
+
+function put(str, x, y, h)
+  local(tw, th)
+(
+  gfx_measurestr(str, tw, th);
+  gfx_x = x;
+  gfx_y = y + (h - th) * 0.5;
+  gfx_drawstr(str);
+);
+
+function fmt(str, label, db)
+(
+  db > -119 ? sprintf(str, "%s %.1f", label, db) : sprintf(str, "%s -inf", label);
+);
+
+sc = max(1, gfx_ext_retina);
+pk = todb(peak_val);
+rms = todb(sqrt(rms_sq));
+aes && rms > -119 ? rms += 3.0103;
+mx = todb(max_val);
+
+fmt(#pk, "PK", pk);
+fmt(#rms, "RMS", rms);
+fmt(#mx, "MAX", mx);
+
+gfx_set(0.09, 0.09, 0.09, 1);
+gfx_rect(0, 0, gfx_w, gfx_h);
+pad = 4 * sc;
+
+gfx_h >= 34 * sc ? (
+  // tall slot: one row each for peak and RMS
+  rh = floor(gfx_h * 0.5);
+  gfx_setfont(1, "Arial", max(8 * sc, min(14 * sc, min(rh * 0.75, gfx_w / 12))));
+  level_col(pk, 0.45);
+  gfx_rect(0, 0, pos(pk, gfx_w), rh - sc);
+  level_col(rms, 0.45);
+  gfx_rect(0, rh, pos(rms, gfx_w), gfx_h - rh);
+  gfx_set(1, 1, 1, 1);
+  put(#pk, pad, 0, rh);
+  put(#rms, pad, rh, gfx_h - rh);
+  mx >= 0 ? gfx_set(1, 0.3, 0.25, 1) : gfx_set(0.75, 0.75, 0.75, 1);
+  gfx_measurestr(#mx, tw, th);
+  put(#mx, gfx_w - tw - pad, 0, rh);
+) : (
+  // slim slot: RMS as the filled bar, peak as the strip underneath
+  fs = max(7 * sc, min(14 * sc, min(gfx_h * 0.7, gfx_w / 13)));
+  gfx_setfont(1, "Arial", fs);
+  strip = max(2 * sc, floor(gfx_h * 0.16));
+  level_col(rms, 0.45);
+  gfx_rect(0, 0, pos(rms, gfx_w), gfx_h - strip);
+  level_col(pk, 1);
+  gfx_rect(0, gfx_h - strip, pos(pk, gfx_w), strip);
+
+  gfx_set(1, 1, 1, 1);
+  put(#pk, pad, 0, gfx_h - strip);
+  put(#rms, gfx_w > fs * 19 ? gfx_w * 0.34 : gfx_w * 0.5, 0, gfx_h - strip);
+  gfx_w > fs * 19 ? (
+    mx >= 0 ? gfx_set(1, 0.3, 0.25, 1) : gfx_set(0.75, 0.75, 0.75, 1);
+    gfx_measurestr(#mx, tw, th);
+    put(#mx, gfx_w - tw - pad, 0, gfx_h - strip);
+  ) : mx >= 0 ? (
+    // no room for MAX: show a red over mark instead
+    gfx_set(1, 0.15, 0.1, 1);
+    gfx_rect(gfx_w - 3 * sc, 0, 3 * sc, gfx_h);
+  );
+);
+
+down = mouse_cap & 1;
+down && !was_down && mouse_x >= 0 && mouse_x < gfx_w && mouse_y >= 0 && mouse_y < gfx_h ? max_val = 0;
+was_down = down;
