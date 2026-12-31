@@ -1,0 +1,137 @@
+desc:Master Bus EQ (3-band, compact row) - CLS plugins
+// HI 4 kHz shelf Q1.0, LO/MID 300 Hz bell Q0.7, LO 90 Hz shelf Q1.0, +/-6 dB
+// Knobs: drag (Shift = fine), wheel, Ctrl/Cmd-click = 0 dB. Left box = EQ in/out.
+options:no_meter
+options:gfx_hz=30
+
+slider1:0<-6,6,0.1>HI Gain (dB, 4 kHz)
+slider2:0<-6,6,0.1>LO/MID Gain (dB, 300 Hz)
+slider3:0<-6,6,0.1>LO Gain (dB, 90 Hz)
+slider4:1<0,1,1{Off,On}>EQ In
+
+in_pin:Left
+in_pin:Right
+out_pin:Left
+out_pin:Right
+
+@init
+gfx_ext_retina = 1;
+gfx_ext_flags |= 0x100; // no frame when embedded (REAPER 7.45+)
+snap = 1;
+cnt = 0;
+smooth = 1 - exp(-32 / (srate * 0.02));
+fade = 1 - exp(-1 / (srate * 0.005));
+
+function setf(g, k, n0, n1, n2) instance(a1, a2, a3, m0, m1, m2)
+( a1 = 1 / (1 + g * (g + k)); a2 = g * a1; a3 = g * a2; m0 = n0; m1 = n1; m2 = n2; );
+function tick(v0) instance(a1, a2, a3, m0, m1, m2, z1, z2) local(v1, v2, v3)
+( v3 = v0 - z2; v1 = a1 * z1 + a2 * v3; v2 = z2 + a2 * z1 + a3 * v3;
+  z1 = 2 * v1 - z1; z2 = 2 * v2 - z2; m0 * v0 + m1 * v1 + m2 * v2; );
+function warp(f) ( tan($pi * min(f, srate * 0.45) / srate); );
+
+function update() local(a, g, k)
+(
+  a = 10 ^ (c_hi / 40); g = warp(4000) * sqrt(a); k = 1;
+  hl.setf(g, k, a * a, k * (1 - a) * a, 1 - a * a);
+  hr.setf(g, k, a * a, k * (1 - a) * a, 1 - a * a);
+  a = 10 ^ (c_mid / 40); g = warp(300); k = 1 / (0.7 * a);
+  ml.setf(g, k, 1, k * (a * a - 1), 0);
+  mr.setf(g, k, 1, k * (a * a - 1), 0);
+  a = 10 ^ (c_lo / 40); g = warp(90) / sqrt(a); k = 1;
+  ll.setf(g, k, 1, k * (a - 1), a * a - 1);
+  lr.setf(g, k, 1, k * (a - 1), a * a - 1);
+);
+
+@sample
+snap ? ( c_hi = slider1; c_mid = slider2; c_lo = slider3; emix = slider4; update(); snap = 0; );
+(cnt += 1) >= 32 ? (
+  cnt = 0;
+  c_hi += smooth * (slider1 - c_hi);
+  c_mid += smooth * (slider2 - c_mid);
+  c_lo += smooth * (slider3 - c_lo);
+  update();
+);
+emix += fade * (slider4 - emix);
+l = spl0;
+r = spl1;
+spl0 = l + emix * (ll.tick(ml.tick(hl.tick(l))) - l);
+spl1 = r + emix * (lr.tick(mr.tick(hr.tick(r))) - r);
+
+@gfx 200 56
+
+function setv(n, v)
+( slider(n) != v ? ( slider(n) = v; slider_automate(2 ^ (n - 1)); ); );
+
+function ctext(s, x, y) local(w, h)
+( gfx_measurestr(s, w, h); gfx_x = x - w * 0.5; gfx_y = y - h * 0.5; gfx_drawstr(s); );
+
+function knob(n, name, red, grn, blu, x, w) local(cx, cy, r, v, a, over, i)
+(
+  cx = x + w * 0.5;
+  r = max(3, min(w * 0.5 - 3 * sc, (gfx_h - lh) * 0.5 - 2 * sc));
+  cy = (gfx_h - lh) * 0.5;
+  over = mouse_x >= x && mouse_x < x + w && mouse_y >= 0 && mouse_y < gfx_h;
+  click && over ? (
+    mouse_cap & 4 ? setv(n, 0) : ( drag = n; dval = slider(n); lasty = mouse_y; );
+  );
+  drag == n && mouse_y != lasty ? (
+    dval = max(-6, min(6, dval + (lasty - mouse_y) * 12 / (sc * (mouse_cap & 8 ? 900 : 120))));
+    lasty = mouse_y;
+    setv(n, floor(dval * 10 + 0.5) / 10);
+  );
+  over && mouse_wheel != 0 ? (
+    setv(n, max(-6, min(6, floor((slider(n) + (mouse_wheel > 0 ? 0.2 : -0.2)) * 10 + 0.5) / 10)));
+    mouse_wheel = 0;
+  );
+  v = slider(n);
+  a = v / 6 * 0.75 * $pi;
+
+  // coloured cap, white value arc, black pointer: readable when tiny
+  gfx_set(red, grn, blu, slider4 ? 1 : 0.35);
+  gfx_circle(cx, cy, r, 1, 1);
+  gfx_set(1, 1, 1, 1);
+  i = 0;
+  loop(2, gfx_arc(cx, cy, r + sc + i, min(0, a), max(0, a), 1); i += 1; );
+  gfx_set(0, 0, 0, 1);
+  i = -1;
+  loop(3, gfx_line(cx + i * sc * 0.7, cy, cx + sin(a) * r * 0.95 + i * sc * 0.7, cy - cos(a) * r * 0.95); i += 1; );
+
+  // band name under the knob; value while the mouse is on it
+  over || drag == n ? sprintf(#t, "%+.1f", v) : strcpy(#t, name);
+  lh > 0 ? (
+    gfx_set(0.92, 0.92, 0.92, 1);
+    ctext(#t, cx, gfx_h - lh * 0.5);
+  ) : over || drag == n ? (
+    gfx_set(0, 0, 0, 0.8);
+    gfx_rect(x, cy - 5 * sc, w, 10 * sc);
+    gfx_set(1, 1, 1, 1);
+    ctext(#t, cx, cy);
+  );
+);
+
+sc = max(1, gfx_ext_retina);
+down = mouse_cap & 1;
+click = down && !was;
+was = down;
+!down ? drag = 0;
+
+gfx_set(0.11, 0.12, 0.13, 1);
+gfx_rect(0, 0, gfx_w, gfx_h);
+
+fs = max(8 * sc, min(13 * sc, gfx_h * 0.2));
+gfx_setfont(1, "Arial", fs);
+lh = gfx_h >= 32 * sc ? fs + sc : 0; // drop labels in very short slots
+
+// slim in/out box
+iw = max(10 * sc, min(22 * sc, gfx_w * 0.09));
+slider4 ? gfx_set(0.95, 0.95, 0.95, 1) : gfx_set(0.3, 0.31, 0.33, 1);
+gfx_rect(sc, sc, iw - 2 * sc, gfx_h - 2 * sc);
+slider4 ? gfx_set(0, 0, 0, 1) : gfx_set(0.8, 0.8, 0.8, 1);
+ctext("IN", iw * 0.5, gfx_h * 0.5);
+click && mouse_x >= 0 && mouse_x < iw && mouse_y >= 0 && mouse_y < gfx_h ? setv(4, slider4 ? 0 : 1);
+
+// low to high, left to right
+cw = (gfx_w - iw) / 3;
+knob(3, "90", 0.68, 0.45, 0.95, iw, cw);
+knob(2, "300", 0.55, 0.85, 0.2, iw + cw, cw);
+knob(1, "4k", 0.1, 0.8, 0.95, iw + 2 * cw, cw);

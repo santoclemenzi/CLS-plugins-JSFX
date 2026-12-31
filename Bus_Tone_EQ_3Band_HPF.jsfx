@@ -1,4 +1,4 @@
-desc:Mixbus-style Bus EQ (3-band Tone + HPF) - CLS plugins
+desc:Bus Tone EQ (3-band Tone + HPF) - CLS plugins
 // HI 2 kHz shelf Q1.0, MID 800 Hz bell Q0.7, LO 300 Hz shelf Q1.0, +/-9 dB
 // HPF 12 dB/oct, 20 Hz - 3 kHz. Slider order is fixed: keep it for controller maps.
 // Knobs: drag (Shift = fine), mouse wheel, Ctrl/Cmd-click = reset.

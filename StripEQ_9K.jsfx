@@ -1,0 +1,198 @@
+desc:Console Strip EQ 9K (9000J-style) - CLS plugins
+// Slider numbers are identical in both strip EQs. Knobs: drag (Shift = fine), wheel, Ctrl/Cmd-click = default.
+options:no_meter
+options:gfx_hz=30
+
+slider1:20<20,3100,1:log=249>HPF Freq (Hz)
+slider2:20000<160,20000,1:log=1789>LPF Freq (Hz)
+slider3:0<0,1,1{Off,On}>Filters In
+slider4:0<-20,20,0.1>HI Gain (dB)
+slider5:8000<1500,22000,1:log=5745>HI Freq (Hz)
+slider6:0<0,1,1{Shelf,Bell}>HI Shape
+slider7:0<-20,20,0.1>HI MID Gain (dB)
+slider8:2000<600,7000,1:log=2049>HI MID Freq (Hz)
+slider9:0<-20,20,0.1>LO MID Gain (dB)
+slider10:700<200,2500,1:log=707>LO MID Freq (Hz)
+slider11:0<-20,20,0.1>LO Gain (dB)
+slider12:100<30,450,1:log=116>LO Freq (Hz)
+slider13:0<0,1,1{Shelf,Bell}>LO Shape
+slider14:1<0,1,1{Off,On}>EQ In
+slider15:0.7<0.4,2.5,0.1>HI MID Q
+slider16:0.7<0.4,2.5,0.1>LO MID Q
+slider17:0<0,1,1{Off,On}>E (softer shelves)
+
+in_pin:Left
+in_pin:Right
+out_pin:Left
+out_pin:Right
+
+@init
+gfx_ext_retina = 1;
+J = 1;
+mn = 0; mx = 32; df = 64; type = 96; cur = 128; // memory tables
+function def(n, a, b, d, t) ( mn[n] = a; mx[n] = b; df[n] = d; type[n] = t; );
+def(1, 20, 3100, 20, 1); def(2, 160, 20000, 20000, 1);
+def(4, -20, 20, 0, 0); def(7, -20, 20, 0, 0); def(9, -20, 20, 0, 0); def(11, -20, 20, 0, 0);
+def(5, 1500, 22000, 8000, 1); def(8, 600, 7000, 2000, 1); def(10, 200, 2500, 700, 1); def(12, 30, 450, 100, 1);
+def(15, 0.4, 2.5, 0.7, 2); def(16, 0.4, 2.5, 0.7, 2);
+snap = 1; cnt = 0;
+smooth = 1 - exp(-32 / (srate * 0.02));
+fade = 1 - exp(-1 / (srate * 0.005));
+
+function setf(g, k, n0, n1, n2) instance(a1, a2, a3, m0, m1, m2)
+( a1 = 1 / (1 + g * (g + k)); a2 = g * a1; a3 = g * a2; m0 = n0; m1 = n1; m2 = n2; );
+function tick(v0) instance(a1, a2, a3, m0, m1, m2, z1, z2) local(v1, v2, v3)
+( v3 = v0 - z2; v1 = a1 * z1 + a2 * v3; v2 = z2 + a2 * z1 + a3 * v3;
+  z1 = 2 * v1 - z1; z2 = 2 * v2 - z2; m0 * v0 + m1 * v1 + m2 * v2; );
+function warp(f) ( tan($pi * min(f, srate * 0.45) / srate); );
+
+// shape: 0 = low shelf, 1 = high shelf, 2 = bell
+function band(shape, f, db, q) local(a, g, k)
+(
+  a = 10 ^ (db / 40); k = 1 / q; g = warp(f);
+  shape == 0 ? this.setf(g / sqrt(a), k, 1, k * (a - 1), a * a - 1) :
+  shape == 1 ? this.setf(g * sqrt(a), k, a * a, k * (1 - a) * a, 1 - a * a) :
+  ( k = 1 / (q * a); this.setf(g, k, 1, k * (a * a - 1), 0); );
+);
+
+// smoothed value of slider n (frequencies glide on a log scale)
+function glide(n) local(t)
+(
+  t = type[n] == 1 ? log(slider(n)) : slider(n);
+  cur[n] = snap ? t : cur[n] + smooth * (t - cur[n]);
+  type[n] == 1 ? exp(cur[n]) : cur[n];
+);
+
+function midq(db, qs) local(base)
+(
+  J ? ( base = glide(qs); base * (1 + (base - 0.4) / 2.1 * abs(db) / 20); )
+    : 0.7 + 2.3 * abs(db) / 15; // proportional Q
+);
+
+function outer(shape_bell, shelf, f, db) local(q)
+(
+  shape_bell ? (
+    q = J ? 1.3 : 0.5 + 1.5 * abs(db) / 15;
+    this.band(2, f, db, q);
+  ) : (
+    q = J ? (slider17 ? 0.6 : 1.0) : 0.6;
+    this.band(shelf, f, J ? db : db * 1.2, q); // 32-style shelves reach +/-18 dB
+  );
+);
+
+function update() local(f, g, k)
+(
+  g = warp(glide(1)); k = sqrt(2); hpL.setf(g, k, 1, -k, -1); hpR.setf(g, k, 1, -k, -1);
+  g = warp(glide(2)); lpL.setf(g, k, 0, 0, 1); lpR.setf(g, k, 0, 0, 1);
+  g = glide(4); f = glide(5); hiL.outer(slider6, 1, f, g); hiR.outer(slider6, 1, f, g);
+  g = glide(11); f = glide(12); loL.outer(slider13, 0, f, g); loR.outer(slider13, 0, f, g);
+  g = glide(7); f = glide(8); k = midq(g, 15); hmL.band(2, f, g, k); hmR.band(2, f, g, k);
+  g = glide(9); f = glide(10); k = midq(g, 16); lmL.band(2, f, g, k); lmR.band(2, f, g, k);
+);
+
+@sample
+snap ? ( update(); fmix = slider3; emix = slider14; snap = 0; );
+(cnt += 1) >= 32 ? ( cnt = 0; update(); );
+fmix += fade * (slider3 - fmix);
+emix += fade * (slider14 - emix);
+l = spl0; r = spl1;
+l += fmix * (lpL.tick(hpL.tick(l)) - l);
+r += fmix * (lpR.tick(hpR.tick(r)) - r);
+spl0 = l + emix * (loL.tick(lmL.tick(hmL.tick(hiL.tick(l)))) - l);
+spl1 = r + emix * (loR.tick(lmR.tick(hmR.tick(hiR.tick(r)))) - r);
+
+// one fixed vertical strip, scaled to fit both the window and the embedded view
+@gfx 160 500
+
+function ink(a) ( gfx_set(0.72, 0.55, 0.95, a); );
+function txt(s, x, y, size) local(w, h)
+(
+  gfx_setfont(1, "Arial", max(7, floor(size * z)));
+  gfx_measurestr(s, w, h);
+  gfx_x = ox + x * z - w * 0.5; gfx_y = oy + y * z - h * 0.5;
+  gfx_drawstr(s);
+);
+function hit(x, y, w, h) ( vx >= x && vx < x + w && vy >= y && vy < y + h; );
+function setv(n, v)
+( slider(n) != v ? ( slider(n) = v; slider_automate(2 ^ (n - 1)); ); );
+function topos(n, v)
+( type[n] == 1 ? log(v / mn[n]) / log(mx[n] / mn[n]) : (v - mn[n]) / (mx[n] - mn[n]); );
+function frompos(n, p) local(v)
+(
+  p = max(0, min(1, p));
+  v = type[n] == 1 ? mn[n] * (mx[n] / mn[n]) ^ p : mn[n] + p * (mx[n] - mn[n]);
+  type[n] == 1 ? floor(v + 0.5) : floor(v * 10 + 0.5) / 10;
+);
+function button(label, n, x, y, w, h)
+(
+  slider(n) ? ink(1) : gfx_set(0.27, 0.28, 0.3, 1);
+  gfx_rect(ox + x * z, oy + y * z, w * z, h * z);
+  slider(n) ? gfx_set(0, 0, 0, 1) : gfx_set(0.82, 0.82, 0.82, 1);
+  txt(label, x + w * 0.5, y + h * 0.5, 11);
+  click && hit(x, y, w, h) ? setv(n, slider(n) ? 0 : 1);
+);
+function knob(n, label, x, y) local(p, a, a0, v, r, i, over)
+(
+  r = 18;
+  over = hit(x - r - 4, y - r - 4, 2 * r + 8, 2 * r + 8);
+  click && over ? (
+    mouse_cap & 4 ? setv(n, df[n]) : ( drag = n; dpos = topos(n, slider(n)); lasty = vy; );
+  );
+  drag == n && vy != lasty ? (
+    dpos = max(0, min(1, dpos + (lasty - vy) / (mouse_cap & 8 ? 900 : 150)));
+    lasty = vy; setv(n, frompos(n, dpos));
+  );
+  over && mouse_wheel != 0 ? (
+    setv(n, frompos(n, topos(n, slider(n)) + (mouse_wheel > 0 ? 0.02 : -0.02)));
+    mouse_wheel = 0;
+  );
+  v = slider(n); p = topos(n, v);
+  a = (p * 270 - 135) * $pi / 180;
+  a0 = type[n] == 0 ? 0 : -0.75 * $pi;
+  ink(1);
+  i = 0;
+  loop(3, gfx_arc(ox + x * z, oy + y * z, (r + 2) * z + i, min(a0, a), max(a0, a), 1); i += 1; );
+  gfx_set(0.78, 0.79, 0.8, 1);
+  gfx_circle(ox + x * z, oy + y * z, r * z, 1, 1);
+  gfx_set(0.08, 0.08, 0.09, 1);
+  gfx_line(ox + (x + sin(a) * 4) * z, oy + (y - cos(a) * 4) * z,
+           ox + (x + sin(a) * 17) * z, oy + (y - cos(a) * 17) * z);
+  gfx_set(0.7, 0.72, 0.75, 1);
+  txt(label, x, y - 26, 10);
+  type[n] == 0 ? sprintf(#v, "%+.1f dB", v) :
+  type[n] == 2 ? sprintf(#v, "%.1f", v) :
+  v >= 1000 ? sprintf(#v, "%.1fk", v / 1000) : sprintf(#v, "%d Hz", v);
+  gfx_set(0.95, 0.95, 0.95, 1);
+  txt(#v, x, y + 29, 11);
+);
+function panel(title, y)
+(
+  gfx_set(0.17, 0.18, 0.2, 1);
+  gfx_rect(ox + 3 * z, oy + y * z, 154 * z, 85 * z);
+  ink(1); txt(title, 26, y + 9, 12);
+);
+function mid(title, y, g, f, q)
+(
+  panel(title, y);
+  J ? ( knob(g, "GAIN", 30, y + 47); knob(f, "FREQ", 80, y + 47); knob(q, "Q", 130, y + 47); )
+    : ( knob(g, "GAIN", 45, y + 47); knob(f, "FREQ", 115, y + 47); );
+);
+
+z = min(gfx_w / 160, gfx_h / 500);
+ox = (gfx_w - 160 * z) * 0.5; oy = (gfx_h - 500 * z) * 0.5;
+vx = (mouse_x - ox) / z; vy = (mouse_y - oy) / z;
+down = mouse_cap & 1; click = down && !was; was = down;
+!down ? drag = 0;
+
+gfx_set(0.1, 0.11, 0.12, 1);
+gfx_rect(0, 0, gfx_w, gfx_h);
+ink(1); txt("STRIP 9K", 46, 15, 13);
+button("EQ IN", 14, 112, 5, 44, 20);
+J ? button("E", 17, 84, 5, 24, 20);
+
+panel("HI", 32); knob(4, "GAIN", 45, 79); knob(5, "FREQ", 115, 79); button("BELL", 6, 60, 35, 40, 14);
+mid("HI MID", 120, 7, 8, 15);
+mid("LO MID", 208, 9, 10, 16);
+panel("LO", 296); knob(11, "GAIN", 45, 343); knob(12, "FREQ", 115, 343); button("BELL", 13, 60, 299, 40, 14);
+panel("FILTER", 384); knob(1, "HPF", 45, 431); knob(2, "LPF", 115, 431);
+button("FILTERS IN", 3, 40, 473, 80, 22);
